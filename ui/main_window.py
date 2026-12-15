@@ -333,6 +333,23 @@ class MainWindow(QMainWindow):
         if not self.cfg.beep:
             return
 
+        if sys.platform == "darwin":
+            # macOS'ta winsound yok: sistem sesiyle başla/bitir geri bildirimi (akış açıldıktan sonra çalar)
+            try:
+                from AppKit import NSSound
+
+                sound = NSSound.soundNamed_("Tink" if start else "Pop")
+                if sound is not None:
+                    sound.play()
+                else:
+                    QApplication.beep()
+            except Exception:
+                try:
+                    QApplication.beep()
+                except Exception:
+                    pass
+            return
+
         def run() -> None:
             try:
                 import winsound
@@ -613,11 +630,11 @@ class MainWindow(QMainWindow):
             return
         self.state = "recording"
         self._no_speech_pending = False
-        self._beep(start=True)
         self.dictation_page.set_recording_phase("recording")
         self.dictation_page.set_level(0.0)
-        self.overlay.show_recording(self.cfg.hotkey_dictation)
         self._update_tray_texts()
+        # Önce mikrofon akışını aç; onay sesi ve katman ancak akış gerçekten kaydederken gösterilir.
+        # Böylece kullanıcı sesi duyduğu anda konuşmaya başlar ve ilk hece kaçmaz.
         ok = self.recorder.start(
             self.cfg.mic_device,
             auto_stop=bool(self.cfg.auto_stop),
@@ -626,6 +643,10 @@ class MainWindow(QMainWindow):
         if not ok and self.state == "recording":
             self._reset_to_idle_ui()
             self.overlay.show_toast("Mikrofon başlatılamadı", "Ayarlar'dan mikrofon seçiminizi kontrol edin.", "error", 2600)
+            return
+        if self.state == "recording":
+            self._beep(start=True)
+            self.overlay.show_recording(self.cfg.hotkey_dictation)
 
     def _stop_recording(self, *, finalize: bool) -> None:
         if self.state != "recording" or not self.recorder.is_recording:
@@ -744,6 +765,13 @@ class MainWindow(QMainWindow):
         if not has_voice:
             return {"raw": "", "text": "", "corrected": False, "reason": "silent"}
 
+        # Baştaki uzun sessizliği kırp: Whisper'ın başlangıçta "Altyazı M.K." gibi
+        # jenerik altyazı uydurmasını azaltır (hem yerel hem API için).
+        stt_audio = vad.trim_leading_silence(audio, sample_rate)
+        stt_duration = float(len(stt_audio)) / float(sample_rate or 1)
+        if stt_duration < duration - 0.05:
+            log.info("Baştaki sessizlik kırpıldı: %.2f sn -> %.2f sn", duration, stt_duration)
+
         # 2) Hangi motor? (yerel / API / otomatik yedek) — mod ve hazırlık durumuna göre
         api_key = self._api_key(cfg) if cfg.dictation_mode != "local" else ""
         api_available = router.api_configured(cfg, api_key)
@@ -757,9 +785,13 @@ class MainWindow(QMainWindow):
         source = backend
         if backend == "local":
             try:
-                raw = self.engine.transcribe(audio, sample_rate, language=cfg.language, vocab=cfg.vocab_list())
+                raw = self.engine.transcribe(stt_audio, sample_rate, language=cfg.language, vocab=cfg.vocab_list())
                 raw = " ".join((raw or "").split())
-                if raw and vad.looks_like_hallucination(raw, duration):
+                cleaned_prefix = vad.strip_hallucination_prefix(raw)
+                if cleaned_prefix != raw:
+                    log.info("Baştaki Whisper altyazı uydurması temizlendi: %r -> %r", raw, cleaned_prefix)
+                    raw = cleaned_prefix
+                if raw and vad.looks_like_hallucination(raw, stt_duration):
                     log.info("Whisper sessizlik uydurması elendi: %r", raw)
                     raw = ""
                 if not raw:
@@ -780,7 +812,15 @@ class MainWindow(QMainWindow):
             source = "api"
             if progress is not None:
                 progress("api")
-            raw = self._api_transcribe(audio, sample_rate, cfg, api_key)
+            raw = self._api_transcribe(stt_audio, sample_rate, cfg, api_key)
+            raw = " ".join((raw or "").split())
+            cleaned_prefix = vad.strip_hallucination_prefix(raw)
+            if cleaned_prefix != raw:
+                log.info("Baştaki API altyazı uydurması temizlendi: %r -> %r", raw, cleaned_prefix)
+                raw = cleaned_prefix
+            if raw and vad.looks_like_hallucination(raw, stt_duration):
+                log.info("API sessizlik uydurması elendi: %r", raw)
+                raw = ""
             if not raw:
                 return {"raw": "", "text": "", "corrected": False, "reason": "empty", "source": "api"}
 

@@ -163,6 +163,40 @@ class ApiCorrectionTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, "bad_response")
 
 
+class HallucinationCleanupTests(unittest.TestCase):
+    def test_strip_leading_altyazi_hallucination(self):
+        from core import vad
+
+        self.assertEqual(
+            vad.strip_hallucination_prefix("Altyazı M.K. Hıh! Yapay zeka hakkındaki güncel bilgileri verir misin?"),
+            "Hıh! Yapay zeka hakkındaki güncel bilgileri verir misin?",
+        )
+        self.assertEqual(vad.strip_hallucination_prefix("Altyazı: M. K. Merhaba dünya."), "Merhaba dünya.")
+        self.assertEqual(vad.strip_hallucination_prefix("Çeviri ve Altyazı M.K. İzlediğiniz için teşekkürler Merhaba"), "Merhaba")
+        self.assertEqual(vad.strip_hallucination_prefix("Altyazı M.K. Altyazı M.K."), "")
+        # Gerçek cümle korunur
+        self.assertEqual(vad.strip_hallucination_prefix("Altyazı nasıl yapılır?"), "Altyazı nasıl yapılır?")
+        self.assertEqual(vad.strip_hallucination_prefix("Yapay zeka hakkında bilgi ver."), "Yapay zeka hakkında bilgi ver.")
+
+    def test_trim_leading_silence(self):
+        import numpy as np
+        from core import vad
+
+        sr = 16000
+        silence = np.zeros(int(sr * 1.5), dtype=np.float32)
+        t = np.arange(int(sr * 1.0), dtype=np.float32) / sr
+        speech = (0.15 * np.sin(2 * np.pi * 440 * t)).astype(np.float32)
+        audio = np.concatenate([silence, speech])
+        trimmed = vad.trim_leading_silence(audio, sr)
+        self.assertLess(len(trimmed), len(audio))
+        # Konuşmanın tamamı korunur (~1 sn), başında en fazla ~0.3 sn sessizlik kalır
+        self.assertGreaterEqual(len(trimmed), int(sr * 1.05))
+        self.assertLessEqual(len(trimmed), int(sr * 1.45))
+        # Baştan konuşma varsa dokunulmaz
+        immediate = np.concatenate([speech[: int(sr * 0.2)], speech])
+        self.assertTrue(len(vad.trim_leading_silence(immediate, sr)) <= len(immediate))
+
+
 class MacHotkeyParsingTests(unittest.TestCase):
     def test_mac_hotkey_defaults(self):
         from core.hotkeys import _MAC_MOD_FLAGS, _mac_hotkey

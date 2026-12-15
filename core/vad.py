@@ -97,6 +97,70 @@ def has_speech(audio: np.ndarray, sample_rate: int) -> tuple[bool, dict]:
     return (not is_silent(stats)), stats
 
 
+def trim_leading_silence(audio: np.ndarray, sample_rate: int, *, keep_seconds: float = 0.3) -> np.ndarray:
+    """Kaydın başındaki uzun sessizliği kırpar (konuşma başlamadan önce en az keep_seconds bırakır).
+
+    Whisper (özellikle whisper-large-v3-turbo) baştaki sessizliğe "Altyazı M.K." gibi
+    jenerik altyazı kalıpları uydurabiliyor; sessizliği azaltmak bu uydurmayı da azaltır.
+    """
+    if audio is None or len(audio) == 0:
+        return audio
+    arr = np.asarray(audio, dtype=np.float32).reshape(-1)
+    sr = int(sample_rate or 0)
+    if sr <= 0:
+        return arr
+    step = max(1, int(sr * FRAME_SECONDS))
+    if arr.size < step * 6:
+        return arr
+    usable = (arr.size // step) * step
+    frames = arr[:usable].reshape(-1, step)
+    rms = np.sqrt(np.mean(np.square(frames), axis=1))
+    stats = analyse_levels([float(x) for x in rms])
+    gate_db = max(stats["noise_db"] + NOISE_MARGIN_DB, -55.0)
+    onset: int | None = None
+    run = 0
+    for i, value in enumerate(rms):
+        if to_db(float(value)) >= gate_db:
+            run += 1
+            if run >= 3:  # ~90 ms kesintisiz ses: tık/nefes değil, konuşma başlangıcı
+                onset = i - 2
+                break
+        else:
+            run = 0
+    if onset is None:
+        return arr
+    keep_frames = max(1, int(round(keep_seconds / FRAME_SECONDS)))
+    cut_frames = onset - keep_frames
+    if cut_frames <= 0 or cut_frames * step < int(sr * 0.15):
+        return arr
+    return np.ascontiguousarray(arr[cut_frames * step:])
+
+
+_PREFIX_HALLUCINATION_PATTERNS = (
+    # "Altyazı M.K.", "Altyazı: M. K.", "Çeviri ve Altyazı M.K."
+    re.compile(r"^\s*(?:çeviri\s+ve\s+)?altyazı\s*:?\s*m\.?\s*k\.?\s*[!.,:;…\-–—]*\s*", re.IGNORECASE),
+    # "İzlediğiniz için teşekkürler"
+    re.compile(r"^\s*[İi]zlediğiniz\s+için\s+teşekkür(?:ler| ederim| ederiz)?\s*[!.,]*\s*"),
+    # "Abone olmayı unutmayın"
+    re.compile(r"^\s*[Aa]bone\s+olmayı\s+unutmayın\s*[!.,]*\s*"),
+)
+
+
+def strip_hallucination_prefix(text: str) -> str:
+    """Uzun kayıtların başında oluşabilen jenerik Whisper uydurmalarını temizler.
+
+    Örn. "Altyazı M.K. Hıh! Yapay zeka..." → "Hıh! Yapay zeka..." (gerçek konuşma korunur).
+    """
+    out = " ".join((text or "").split())
+    for _ in range(4):
+        before = out
+        for pat in _PREFIX_HALLUCINATION_PATTERNS:
+            out = pat.sub("", out, count=1).strip()
+        if out == before:
+            break
+    return out
+
+
 def _normalise(text: str) -> str:
     folded = unicodedata.normalize("NFKD", (text or "").lower())
     folded = "".join(ch for ch in folded if not unicodedata.combining(ch))
