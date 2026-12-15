@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "Dikte"
-APP_VERSION = "2.0.0-dev"
+APP_VERSION = "2.1.0"
 APP_TAGLINE = "Konuş, yazıya döksün — her yerde."
 
 FROZEN = bool(getattr(sys, "frozen", False))

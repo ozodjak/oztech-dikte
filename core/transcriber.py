@@ -223,6 +223,12 @@ class WhisperEngine(QObject):
                 log.exception("Whisper yükleme hatası")
                 self.failed.emit(self._error)
 
+    def mark_unavailable(self, message: str) -> None:
+        """Yerel model indirilmemişse/başlatılmayacaksa durumu 'error' olarak işaretler."""
+        self._state = "error"
+        self._error = message
+        self._device = "unknown"
+
     # ------------------------------------------------------------------ bellekten çıkarma
     def unload(self) -> None:
         """Modeli bellekten/GPU'dan çıkarır. Sonraki start_loading() ile yeniden yüklenebilir."""

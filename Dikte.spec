@@ -6,12 +6,17 @@ Bu ilk test derlemesinde yerel dikte (Whisper, CPU) + hızlı yazım kuralları 
 """
 import os
 
-from PyInstaller.utils.hooks import collect_data_files, copy_metadata
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
 
 WITH_CLEANER = os.environ.get("DIKTE_WITH_CLEANER", "") == "1"
 
 datas = [("assets", "assets")]
 datas += collect_data_files("faster_whisper", excludes=["**/__pycache__/**", "**/*.pyc"])
+# keyring: API anahtarlarını macOS Anahtar Zinciri / Windows Kimlik Bilgileri'nde saklar.
+try:
+    datas += copy_metadata("keyring")
+except Exception:
+    pass
 if WITH_CLEANER:
     # Apple Silicon: yerel Qwen3 4B temizleme modeli (ilk açılışta isteğe bağlı indirilir)
     for _dist in ("torch", "transformers", "tokenizers", "safetensors", "accelerate", "huggingface-hub", "numpy", "jinja2", "kernels"):
@@ -37,7 +42,13 @@ hiddenimports = [
     "AppKit",
     "ApplicationServices",
     "objc",
+    "keyring",
+    "keyring.core",
 ]
+try:
+    hiddenimports += collect_submodules("keyring.backends")
+except Exception:
+    pass
 
 if WITH_CLEANER:
     hiddenimports += [
@@ -106,12 +117,12 @@ app = BUNDLE(
     name="Dikte.app",
     icon="assets/icon.icns" if os.path.exists("assets/icon.icns") else None,
     bundle_identifier="com.oztech.dikte",
-    version="2.0.0",
+    version="2.1.0",
     info_plist={
         "CFBundleDisplayName": "Dikte",
         "CFBundleName": "Dikte",
-        "CFBundleShortVersionString": "2.0.0",
-        "CFBundleVersion": "2.0.0",
+        "CFBundleShortVersionString": "2.1.0",
+        "CFBundleVersion": "2.1.0",
         "NSMicrophoneUsageDescription": "Dikte, konuşmalarınızı yazıya dökmek için mikrofonu kullanır.",
         "NSAppleEventsUsageDescription": "Dikte, dikte ettiğiniz metni etkin uygulamaya yapıştırmak için Sistem Olayları'nı kullanır.",
         "NSHighResolutionCapable": True,

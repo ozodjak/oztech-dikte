@@ -47,7 +47,7 @@ jobs:
             # Apple Silicon: yerel Qwen3 4B temizleme (MPS/float16) için
             python -m pip install torch transformers accelerate safetensors jinja2
           fi
-          python -m pip install PySide6 sounddevice numpy requests pynput pyobjc-framework-Cocoa pyinstaller
+          python -m pip install PySide6 sounddevice numpy requests pynput pyobjc-framework-Cocoa keyring pyinstaller
           python -c "import sys, platform, onnxruntime, ctranslate2, PySide6; print(sys.version); print(platform.machine()); print('onnxruntime', onnxruntime.__version__, 'ctranslate2', ctranslate2.__version__, 'PySide6', PySide6.__version__)"
 
       - name: Unit tests

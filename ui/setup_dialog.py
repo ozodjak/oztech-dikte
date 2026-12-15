@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from core import model_manager as mm
+from core.cleaner import local_cleaner_available
 from core.paths import models_dir
 
 
@@ -37,6 +38,8 @@ class ModelSetupDialog(QDialog):
         self.setMinimumWidth(640)
         self._cancel = threading.Event()
         self._running = False
+        self.api_only = False
+        self._cleaner_supported = local_cleaner_available()
         self._signals = _DownloadSignals(self)
         self._signals.progress.connect(self._on_progress)
         self._signals.done.connect(self._on_done)
@@ -75,10 +78,22 @@ class ModelSetupDialog(QDialog):
         )
         self.cleaner_check.setStyleSheet("color: #C6D1E8; font-size: 12.5px;")
         il.addWidget(self.cleaner_check)
-        note = QLabel(
-            "İndirilmezse dikte sonrası yalnızca hızlı yazım kuralları uygulanır. "
-            "macOS'ta küresel kısayol ve otomatik yapıştırma için: Sistem Ayarları → Gizlilik ve Güvenlik → Erişilebilirlik."
-        )
+        if not self._cleaner_supported:
+            # Intel macOS derlemesinde torch yok: yerel Qwen çalışmaz, indirmeyi teklif etme.
+            self.cleaner_check.setVisible(False)
+        if self._cleaner_supported:
+            note_text = (
+                "İndirilmezse dikte sonrası hızlı yazım kuralları (veya Ayarlar'da API yapılandırıldıysa API ile temizleme) uygulanır. "
+                "İnternet yoksa veya modeli indirmek istemiyorsanız 'Sadece API ile başla' seçeneğini kullanabilirsiniz. "
+                "macOS'ta küresel kısayol ve otomatik yapıştırma için: Sistem Ayarları → Gizlilik ve Güvenlik → Erişilebilirlik."
+            )
+        else:
+            note_text = (
+                "Bu sürümde yerel Qwen3 temizleme yoktur; dikte sonrası hızlı yazım kuralları veya (Ayarlar'da API yapılandırıldıysa) "
+                "API ile temizleme kullanılır. İnternet yoksa veya yerel modeli indirmek istemiyorsanız 'Sadece API ile başla' seçeneğini kullanabilirsiniz. "
+                "macOS'ta küresel kısayol ve otomatik yapıştırma için: Sistem Ayarları → Gizlilik ve Güvenlik → Erişilebilirlik."
+            )
+        note = QLabel(note_text)
         note.setWordWrap(True)
         note.setStyleSheet("color: #8E9CBB; font-size: 11.5px; border: none; background: transparent;")
         il.addWidget(note)
@@ -106,6 +121,15 @@ class ModelSetupDialog(QDialog):
         self.exit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.exit_btn.clicked.connect(self.reject)
         row.addWidget(self.exit_btn)
+        self.api_btn = QPushButton("Sadece API ile başla")
+        self.api_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.api_btn.setToolTip("Yerel model indirilmez. Dikteyi API ile kullanmak için açıldıktan sonra Ayarlar → API bölümünden sağlayıcı ve anahtar girin.")
+        self.api_btn.setStyleSheet(
+            "QPushButton { background: #1A2540; color: #C6D1E8; border: 1px solid #2C3D63; border-radius: 10px; padding: 10px 16px; font-weight: 600; }"
+            "QPushButton:disabled { background: #141B2E; color: #63718F; }"
+        )
+        self.api_btn.clicked.connect(self._start_api_only)
+        row.addWidget(self.api_btn)
         self.start_btn = QPushButton("Yerel modeli indir ve başla")
         self.start_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.start_btn.setStyleSheet(
@@ -118,12 +142,19 @@ class ModelSetupDialog(QDialog):
         root.addLayout(row)
         self.adjustSize()
 
+    def _start_api_only(self) -> None:
+        if self._running:
+            return
+        self.api_only = True
+        self.accept()
+
     def _start(self) -> None:
         if self._running:
             return
         self._running = True
         self._cancel.clear()
         self.start_btn.setEnabled(False)
+        self.api_btn.setEnabled(False)
         self.exit_btn.setText("İptal")
         self.cleaner_check.setEnabled(False)
         keys = ["whisper"] + (["cleaner"] if self.cleaner_check.isChecked() else [])
@@ -178,6 +209,7 @@ class ModelSetupDialog(QDialog):
             return
         self.bar.setValue(0)
         self.start_btn.setEnabled(True)
+        self.api_btn.setEnabled(True)
         self.exit_btn.setText("Çıkış")
         self.cleaner_check.setEnabled(True)
         if "iptal" in message.lower():

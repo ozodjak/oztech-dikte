@@ -36,6 +36,15 @@ class AppConfig:
     silence_seconds: float = 1.6
     auto_correct: bool = True            # hızlı yerel yazım/noktalama düzeltmesi (kurallar)
     cleanup_enabled: bool = True         # yerel yapay zekâ (Qwen3 4B) ile dikte temizleme
+    # API (bulut) — yerel öncelikli, yetmezse/başarısızsa API'ye geçiş
+    dictation_mode: str = "auto"          # auto | local | api
+    api_provider: str = "deepseek"        # deepseek | groq | openai | openrouter | custom
+    api_model: str = ""                   # boş = sağlayıcının varsayılan dikte modeli
+    api_base_url: str = ""                # boş = sağlayıcının varsayılan adresi
+    api_fallback: bool = True             # yerel başarısızsa API'ye otomatik geç
+    api_cleanup: bool = True              # temizlemeyi yerel model yoksa/başarısızsa API ile yap
+    api_chat_model: str = ""              # boş = sağlayıcının varsayılan sohbet (düzeltme) modeli
+    local_setup_skipped: bool = False     # ilk kurulumda "Sadece API ile başla" seçildi
     custom_vocab: str = ""               # özel adlar / terimler (virgülle)
     beep: bool = True                    # başla/bitir onay sesi
     # Uygulama
@@ -72,6 +81,10 @@ class AppConfig:
             cfg.custom_vocab = ""
         if cfg.window_page not in ("dictation", "settings"):
             cfg.window_page = "dictation"
+        if cfg.dictation_mode not in ("auto", "local", "api"):
+            cfg.dictation_mode = "auto"
+        if cfg.api_provider not in ("deepseek", "groq", "openai", "openrouter", "custom"):
+            cfg.api_provider = "deepseek"
         return cfg
 
     def to_dict(self) -> dict[str, Any]:

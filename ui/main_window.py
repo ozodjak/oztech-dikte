@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core import corrector, paste, vad
+from core import api_stt, corrector, paste, router, secret_store, vad
 from core.audio import AudioRecorder
 from core.cleaner import CleanerEngine, CleanupError
 from core.config import AppConfig, ConfigStore
@@ -79,6 +79,7 @@ class MainWindow(QMainWindow):
         self.hotkeys = hotkeys
         self.cleaner = cleaner
         self.start_minimized = start_minimized
+        self._api_key_cache: dict[str, str] = {}
 
         self.state = "idle"               # idle | recording | transcribing | correcting
         self._process_worker: FunctionWorker | None = None
@@ -164,14 +165,16 @@ class MainWindow(QMainWindow):
         sc.addLayout(eng_row)
         clr_row, self.cleaner_dot, self.cleaner_status_text = self._status_row("Temizleyici")
         sc.addLayout(clr_row)
-        note = self._tiny_label("Tamamen yerel • internet gerekmez", "#657493", 10.5, align=Qt.AlignmentFlag.AlignHCenter)
-        sc.addWidget(note)
+        self.mode_note = self._tiny_label("", "#657493", 10.5, align=Qt.AlignmentFlag.AlignHCenter)
+        self.mode_note.setWordWrap(True)
+        sc.addWidget(self.mode_note)
         sb.addWidget(status_card)
         sb.addSpacing(8)
         hint = self._tiny_label("Kısayol tüm uygulamalarda çalışır", "#657493", 10.5, align=Qt.AlignmentFlag.AlignHCenter)
         sb.addWidget(hint)
-        version = self._tiny_label(f"v{APP_VERSION}  •  Ses kaydı cihazdan çıkmaz", "#566584", 10, align=Qt.AlignmentFlag.AlignHCenter)
-        sb.addWidget(version)
+        self.version_note = self._tiny_label(f"v{APP_VERSION}", "#566584", 10, align=Qt.AlignmentFlag.AlignHCenter)
+        self.version_note.setWordWrap(True)
+        sb.addWidget(self.version_note)
 
         root.addWidget(sidebar)
 
@@ -277,9 +280,10 @@ class MainWindow(QMainWindow):
             corrected = bool(latest.get("corrected", raw != text))
             method = str(latest.get("method", "rules" if corrected else "off"))
             self.dictation_page.set_latest(text, raw, corrected, method)
+        self._refresh_mode_labels()
         self._update_engine_status()
         self._update_cleaner_status()
-        self.dictation_page.set_engine_state("loading", "Konuşma modeli yükleniyor…")
+        self._sync_dictation_state()
         self._update_tray_texts()
         self.set_page(1 if self.cfg.window_page == "settings" else 0)
 
@@ -346,20 +350,112 @@ class MainWindow(QMainWindow):
     def _set_dot(self, dot: QLabel, color: str) -> None:
         dot.setStyleSheet(f"background: {color}; border-radius: 4px;")
 
+    def _api_key(self, cfg: AppConfig | None = None) -> str:
+        c = cfg or self.cfg
+        pid = c.api_provider
+        if pid not in self._api_key_cache:
+            try:
+                self._api_key_cache[pid] = secret_store.get_api_key(pid)
+            except Exception:
+                self._api_key_cache[pid] = ""
+        return self._api_key_cache[pid]
+
+    def _api_available_for(self, cfg: AppConfig | None = None) -> bool:
+        c = cfg or self.cfg
+        try:
+            return router.api_configured(c, self._api_key(c))
+        except Exception:
+            return False
+
+    def _provider_label(self, provider_id: str | None = None, cfg: AppConfig | None = None) -> str:
+        pid = provider_id or (cfg or self.cfg).api_provider
+        spec = api_stt.PROVIDERS.get(pid)
+        return spec.label if spec else str(pid)
+
+    def _refresh_mode_labels(self) -> None:
+        mode = self.cfg.dictation_mode
+        label = self._provider_label()
+        if mode == "local":
+            self.mode_note.setText("Tamamen yerel • internet gerekmez")
+            self.version_note.setText(f"v{APP_VERSION}  •  Ses kaydı cihazdan çıkmaz")
+        elif mode == "api":
+            self.mode_note.setText(f"API modu • {label}")
+            self.version_note.setText(f"v{APP_VERSION}  •  Ses kaydı sağlayıcıya gönderilir")
+        else:
+            self.mode_note.setText("Yerel öncelikli • gerekirse API")
+            self.version_note.setText(f"v{APP_VERSION}  •  Yerel modda ses cihazdan çıkmaz")
+
+    def _backend_available(self, cfg: AppConfig | None = None) -> bool:
+        c = cfg or self.cfg
+        return router.choose_backend(c, local_ready=bool(self.engine.is_ready), api_available=self._api_available_for(c)) is not None
+
+    def _sync_dictation_state(self) -> None:
+        """Orb/ana sayfa durumunu seçili moda göre günceller (yerel hazır, API hazır veya yükleniyor)."""
+        if self.state in ("recording", "transcribing", "correcting"):
+            return
+        api_ok = self._api_available_for()
+        mode = self.cfg.dictation_mode
+        backend = router.choose_backend(self.cfg, local_ready=bool(self.engine.is_ready), api_available=api_ok)
+        if backend is not None:
+            detail = self.engine.device if backend == "local" else self._provider_label()
+            self.dictation_page.set_engine_state("ready", detail)
+            return
+        if mode == "api":
+            self.dictation_page.set_engine_state("error", "API yapılandırılmamış")
+        elif mode == "local" or self.engine.state == "error":
+            self.dictation_page.set_engine_state("error", self.engine.error or "")
+        elif self.engine.state == "ready":
+            self.dictation_page.set_engine_state("ready", self.engine.device)
+        else:
+            self.dictation_page.set_engine_state("loading", "Konuşma modeli yükleniyor…")
+
     def _update_engine_status(self) -> None:
         status = self.engine.status()
         state = status.get("state")
+        api_ok = self._api_available_for()
+        mode = self.cfg.dictation_mode
+        label = self._provider_label()
+        if mode == "api":
+            if api_ok:
+                self._set_dot(self.engine_dot, "#34D399")
+                self.engine_status_text.setText(f"API • {label}")
+                tip = f"Dikte, {label} API'si ile yapılacak; ses kaydı bu sağlayıcıya gönderilir."
+            else:
+                self._set_dot(self.engine_dot, "#FF6B81")
+                self.engine_status_text.setText("API eksik")
+                tip = "API modu seçili ancak sağlayıcı/anahtar yapılandırılmamış. Ayarlar → API bölümünü doldurun."
+            self.engine_status_text.setToolTip(tip)
+            self.engine_dot.setToolTip(tip)
+            return
         if state == "ready":
             dev = str(status.get("device", ""))
             kind = "GPU" if "GPU" in dev else ("CPU" if "CPU" in dev else "Hazır")
             self._set_dot(self.engine_dot, "#34D399")
             self.engine_status_text.setText("Hazır • GPU" if kind == "GPU" else ("Hazır • CPU" if kind == "CPU" else "Hazır"))
-            self.engine_status_text.setToolTip(dev)
-            self.engine_dot.setToolTip(dev)
+            tip = dev
+            if mode == "auto" and api_ok and self.cfg.api_fallback:
+                tip = f"{dev}\nYedek: {label} API"
+            elif mode == "api":
+                tip = f"{dev}\nNot: Şu an 'Yalnızca API' modu seçili; yerel model kullanılmıyor."
+            self.engine_status_text.setToolTip(tip)
+            self.engine_dot.setToolTip(tip)
         elif state == "error":
-            tip = status.get("error") or "Konuşma modeli yüklenemedi"
-            self._set_dot(self.engine_dot, "#FF6B81")
-            self.engine_status_text.setText("Yüklenemedi")
+            if mode == "auto" and api_ok and self.cfg.api_fallback:
+                self._set_dot(self.engine_dot, "#34D399")
+                self.engine_status_text.setText(f"API • {label}")
+                tip = "Yerel model kullanılamıyor; otomatik olarak API kullanılacak.\n" + str(status.get("error") or "")
+                self.engine_status_text.setToolTip(tip)
+                self.engine_dot.setToolTip(tip)
+            else:
+                tip = status.get("error") or "Konuşma modeli yüklenemedi"
+                self._set_dot(self.engine_dot, "#FF6B81")
+                self.engine_status_text.setText("Yüklenemedi")
+                self.engine_status_text.setToolTip(tip)
+                self.engine_dot.setToolTip(tip)
+        elif mode == "auto" and api_ok and self.cfg.api_fallback:
+            self._set_dot(self.engine_dot, "#34D399")
+            self.engine_status_text.setText(f"API • {label}")
+            tip = "Yerel model yükleniyor; hazır olana kadar API kullanılacak."
             self.engine_status_text.setToolTip(tip)
             self.engine_dot.setToolTip(tip)
         else:
@@ -370,32 +466,53 @@ class MainWindow(QMainWindow):
             self.engine_dot.setToolTip(tip)
 
     def _update_cleaner_status(self) -> None:
-        if self.cleaner is None or not self.cfg.cleanup_enabled:
+        api_ok = self._api_available_for()
+        api_cleanup = router.allow_api_cleanup(self.cfg, api_ok)
+        label = self._provider_label()
+        local_ready = self.cleaner is not None and self.cleaner.is_ready
+        local_state = self.cleaner.state if self.cleaner is not None else "none"
+        if not self.cfg.cleanup_enabled:
             self._set_dot(self.cleaner_dot, "#4B5A78")
             self.cleaner_status_text.setText("Kapalı")
-            tip = "Yerel yapay zekâ ile temizleme kapalı. Yalnızca hızlı yazım kuralları kullanılıyor."
+            tip = "Metin temizleme kapalı. Yalnızca hızlı yazım kuralları kullanılıyor."
             self.cleaner_status_text.setToolTip(tip)
             self.cleaner_dot.setToolTip(tip)
             return
-        status = self.cleaner.status()
-        state = status.get("state")
-        if state == "ready":
-            dev = str(status.get("device", ""))
+        if local_ready:
+            dev = str(self.cleaner.status().get("device", ""))
             self._set_dot(self.cleaner_dot, "#34D399")
             self.cleaner_status_text.setText("Hazır • GPU" if "GPU" in dev else ("Hazır • CPU" if "CPU" in dev else "Hazır"))
-            tip = f"Yerel temizleme modeli: Qwen3 4B Instruct\n{dev}\nYükleme: {status.get('load_seconds')} sn"
+            tip = f"Yerel temizleme modeli: Qwen3 4B Instruct\n{dev}\nYükleme: {self.cleaner.status().get('load_seconds')} sn"
             self.cleaner_status_text.setToolTip(tip)
             self.cleaner_dot.setToolTip(tip)
-        elif state == "error":
-            self._set_dot(self.cleaner_dot, "#FBBF24")
-            self.cleaner_status_text.setText("Kullanılamıyor")
-            tip = (status.get("error") or "Temizleme modeli yüklenemedi") + "\nDikte, hızlı kurallarla çalışmaya devam eder."
-            self.cleaner_status_text.setToolTip(tip)
-            self.cleaner_dot.setToolTip(tip)
-        elif state == "loading":
+            return
+        if local_state == "loading":
             self._set_dot(self.cleaner_dot, "#FBBF24")
             self.cleaner_status_text.setText("Yükleniyor…")
             tip = "Yerel temizleme modeli belleğe yükleniyor…"
+            if api_cleanup:
+                tip += f"\nHazır olmazsa metin {label} API'si ile temizlenecek."
+            self.cleaner_status_text.setToolTip(tip)
+            self.cleaner_dot.setToolTip(tip)
+            return
+        if local_state == "ready":
+            return
+        if api_cleanup:
+            self._set_dot(self.cleaner_dot, "#34D399")
+            self.cleaner_status_text.setText("API ile")
+            tip = f"Yerel temizleme modeli kullanılamıyor; dikte metni {label} API'si ile temizlenecek."
+            if self.cleaner is not None and self.cleaner.error:
+                tip += "\n" + str(self.cleaner.error)
+            self.cleaner_status_text.setToolTip(tip)
+            self.cleaner_dot.setToolTip(tip)
+        elif local_state == "error" or self.cleaner is None:
+            self._set_dot(self.cleaner_dot, "#FBBF24")
+            self.cleaner_status_text.setText("Kurallar")
+            tip = "Yerel temizleme modeli kullanılamıyor; dikte sonrası hızlı yazım kuralları uygulanacak."
+            if self.cleaner is not None and self.cleaner.error:
+                tip += "\n" + str(self.cleaner.error)
+            elif self.cleaner is None:
+                tip += "\nYerel Qwen3 modeli indirilmemiş veya bu derlemede yok."
             self.cleaner_status_text.setToolTip(tip)
             self.cleaner_dot.setToolTip(tip)
         else:
@@ -475,11 +592,18 @@ class MainWindow(QMainWindow):
     def _start_capture(self) -> None:
         if self.state != "idle":
             return
-        if not self.engine.is_ready:
-            if self.engine.state == "error":
-                self._toast("Konuşma modeli yüklenemedi", (self.engine.error or "Ayrıntı için günlük dosyasına bakın."), "error", 2800)
+        if not self._backend_available():
+            msg = router.no_backend_message(
+                self.cfg,
+                local_state=self.engine.state,
+                api_available=self._api_available_for(),
+            )
+            if self.cfg.dictation_mode == "api":
+                self._toast("API yapılandırılmamış", msg, "error", 3200)
+            elif self.engine.state == "error":
+                self._toast("Konuşma modeli yüklenemedi", msg, "error", 3200)
             else:
-                self._toast("Model hazırlanıyor…", "Konuşma modeli yükleniyor; birkaç saniye içinde tekrar deneyin.", "info", 1800)
+                self._toast("Model hazırlanıyor…", msg, "info", 2200)
             return
         self.state = "recording"
         self._no_speech_pending = False
@@ -556,10 +680,7 @@ class MainWindow(QMainWindow):
         self.state = "idle"
         self._process_worker = None
         self.dictation_page.set_recording_phase("idle")
-        if self.engine.is_ready:
-            self.dictation_page.set_engine_state("ready", self.engine.device)
-        elif self.engine.state == "error":
-            self.dictation_page.set_engine_state("error", self.engine.error or "")
+        self._sync_dictation_state()
         self._update_tray_texts()
 
     def _on_audio_finished(self, audio, sample_rate: int) -> None:
@@ -567,8 +688,14 @@ class MainWindow(QMainWindow):
             return
         cfg_snapshot = self.cfg.copy()
         self.state = "transcribing"
-        self.overlay.show_processing("Yazıya dökülüyor…", "Yerel Whisper modeli çalışıyor")
-        self.dictation_page.set_recording_phase("transcribing")
+        api_first = cfg_snapshot.dictation_mode == "api" or not self.engine.is_ready
+        if api_first:
+            detail = f"Ses {self._provider_label(cfg=cfg_snapshot)} sunucusuna gönderiliyor…"
+            self.overlay.show_processing("Yazıya dökülüyor…", f"API: {self._provider_label(cfg=cfg_snapshot)}")
+        else:
+            detail = "Yerel Whisper modeli çalışıyor."
+            self.overlay.show_processing("Yazıya dökülüyor…", "Yerel Whisper modeli çalışıyor")
+        self.dictation_page.set_recording_phase("transcribing", detail)
         self._update_tray_texts()
 
         worker = FunctionWorker(self._transcribe_job, audio, sample_rate, cfg_snapshot, with_progress=True)
@@ -577,6 +704,27 @@ class MainWindow(QMainWindow):
         worker.signals.error.connect(lambda msg, w=worker: self._on_transcribe_error(msg, w))
         self._process_worker = worker
         QThreadPool.globalInstance().start(worker)
+
+    def _api_transcribe(self, audio, sample_rate: int, cfg: AppConfig, api_key: str) -> str:
+        spec = api_stt.get_provider(cfg.api_provider)
+        stt_cfg = api_stt.STTConfig(
+            provider=cfg.api_provider,
+            api_key=api_key,
+            model=(cfg.api_model or ""),
+            base_url=(cfg.api_base_url or ""),
+            language=cfg.language,
+        )
+        try:
+            result = api_stt.transcribe_audio(audio, sample_rate, stt_cfg)
+        except api_stt.STTError as exc:
+            raise RuntimeError(exc.message) from exc
+        log.info(
+            "API dikte: saglayici=%s model=%s sure=%.2f sn gecikme=%d ms tahmini_maliyet=%s USD",
+            result.provider, result.model, result.audio_seconds, result.latency_ms, result.estimated_cost_usd,
+        )
+        if spec.id == "custom":
+            log.info("Özel API dikte sağlayıcısı kullanıldı: %s", result.model)
+        return " ".join((result.text or "").split())
 
     def _transcribe_job(self, audio, sample_rate: int, cfg: AppConfig, progress=None) -> dict[str, Any]:
         # 1) Kayıtta gerçekten konuşma var mı? (kaydın kendi gürültü tabanına göre göreli karar)
@@ -589,14 +737,46 @@ class MainWindow(QMainWindow):
         )
         if not has_voice:
             return {"raw": "", "text": "", "corrected": False, "reason": "silent"}
-        # 2) Yazıya dökme (motor 16 kHz'e kendisi yeniden örnekler)
-        raw = self.engine.transcribe(audio, sample_rate, language=cfg.language, vocab=cfg.vocab_list())
-        raw = " ".join((raw or "").split())
-        if raw and vad.looks_like_hallucination(raw, duration):
-            log.info("Whisper sessizlik uydurması elendi: %r", raw)
-            raw = ""
-        if not raw:
-            return {"raw": "", "text": "", "corrected": False, "reason": "empty"}
+
+        # 2) Hangi motor? (yerel / API / otomatik yedek) — mod ve hazırlık durumuna göre
+        api_key = self._api_key(cfg) if cfg.dictation_mode != "local" else ""
+        api_available = router.api_configured(cfg, api_key)
+        local_ready = bool(self.engine.is_ready)
+        backend = router.choose_backend(cfg, local_ready=local_ready, api_available=api_available)
+        if backend is None:
+            raise RuntimeError(router.no_backend_message(cfg, local_state=self.engine.state, api_available=api_available))
+        log.info("Dikte yönlendirme: mod=%s yerel_hazir=%s api_hazir=%s -> %s", cfg.dictation_mode, local_ready, api_available, backend)
+
+        raw = ""
+        source = backend
+        if backend == "local":
+            try:
+                raw = self.engine.transcribe(audio, sample_rate, language=cfg.language, vocab=cfg.vocab_list())
+                raw = " ".join((raw or "").split())
+                if raw and vad.looks_like_hallucination(raw, duration):
+                    log.info("Whisper sessizlik uydurması elendi: %r", raw)
+                    raw = ""
+                if not raw:
+                    # Otomatik modda yerel model boş döndürdüyse API hâlâ deneyebilir
+                    if cfg.dictation_mode == "auto" and cfg.api_fallback and api_available:
+                        log.info("Yerel model boş sonuç döndürdü; API'ye geçiliyor.")
+                        backend = "api"
+                    else:
+                        return {"raw": "", "text": "", "corrected": False, "reason": "empty", "source": "local"}
+            except Exception as exc:
+                if cfg.dictation_mode == "auto" and cfg.api_fallback and api_available:
+                    log.warning("Yerel dikte başarısız oldu, API'ye geçiliyor: %s", exc)
+                    backend = "api"
+                else:
+                    raise
+
+        if backend == "api":
+            source = "api"
+            if progress is not None:
+                progress("api")
+            raw = self._api_transcribe(audio, sample_rate, cfg, api_key)
+            if not raw:
+                return {"raw": "", "text": "", "corrected": False, "reason": "empty", "source": "api"}
 
         # 3) Hızlı kural motoru (her zaman yerel, milisaniyeler)
         vocab = cfg.vocab_list()
@@ -605,31 +785,68 @@ class MainWindow(QMainWindow):
             rule_text, _ = corrector.apply_rules(raw, vocab)
             rule_text = " ".join((rule_text or "").split()) or raw
 
-        # 4) Yerel yapay zekâ ile temizleme (dolgu sözcükleri, noktalama, özel adlar)
+        base = {"raw": raw, "source": source}
+
+        # 4) Temizleme: önce yerel Qwen3, olmazsa (mod uygunsa) API sohbet modeli, yoksa kurallar
         if not cfg.cleanup_enabled:
             changed = rule_text != raw
-            return {"raw": raw, "text": rule_text, "corrected": changed, "method": "rules" if changed else "off"}
+            return {**base, "text": rule_text, "corrected": changed, "method": "rules" if changed else "off"}
         if progress is not None:
             progress("cleaning")
-        try:
-            if self.cleaner is None:
-                raise CleanupError("Temizleme motoru kullanılamıyor.")
-            cleaned = self.cleaner.clean(rule_text, vocab)
-            cleaned = cleaned.strip() if "\n" in cleaned else " ".join((cleaned or "").split())
-            if not cleaned:
-                raise CleanupError("Temizleme boş sonuç döndürdü.")
-            return {"raw": raw, "text": cleaned, "corrected": cleaned != raw, "method": "llm"}
-        except Exception as exc:
-            log.info("Temizleme yapılamadı, hızlı kural sonucu kullanılacak: %s", exc)
-            changed = rule_text != raw
-            return {"raw": raw, "text": rule_text, "corrected": changed, "method": "fallback"}
+
+        local_cleaner_ready_or_loading = self.cleaner is not None and (
+            self.cleaner.is_ready or self.cleaner.state == "loading"
+        )
+        if local_cleaner_ready_or_loading:
+            try:
+                cleaned = self.cleaner.clean(rule_text, vocab)
+                cleaned = cleaned.strip() if "\n" in cleaned else " ".join((cleaned or "").split())
+                if not cleaned:
+                    raise CleanupError("Temizleme boş sonuç döndürdü.")
+                return {**base, "text": cleaned, "corrected": cleaned != raw, "method": "llm"}
+            except Exception as exc:
+                log.info("Yerel temizleme yapılamadı: %s", exc)
+
+        if router.allow_api_cleanup(cfg, api_available):
+            if progress is not None:
+                progress("api_cleaning")
+            try:
+                chat_model = (cfg.api_chat_model or "").strip() or None
+                cleaned = api_stt.correct_text_api(
+                    rule_text,
+                    cfg.api_provider,
+                    api_key,
+                    model=chat_model,
+                    base_url=(cfg.api_base_url or None),
+                )
+                cleaned = cleaned.strip() if "\n" in cleaned else " ".join((cleaned or "").split())
+                if not cleaned:
+                    raise ValueError("API temizleme boş sonuç döndürdü.")
+                log.info("Temizleme API ile yapıldı: saglayici=%s", cfg.api_provider)
+                return {**base, "text": cleaned, "corrected": cleaned != raw, "method": "api_llm"}
+            except Exception as exc:
+                log.info("API temizleme yapılamadı, hızlı kurallar kullanılacak: %s", exc)
+
+        changed = rule_text != raw
+        return {**base, "text": rule_text, "corrected": changed, "method": "fallback"}
 
     def _on_transcribe_progress(self, stage: str, worker: FunctionWorker) -> None:
-        if worker is not self._process_worker or self.state != "transcribing":
+        if worker is not self._process_worker:
             return
-        if stage in ("cleaning", "correcting"):
+        if stage == "api":
+            if self.state != "transcribing":
+                return
+            self.overlay.show_processing("Yazıya dökülüyor…", f"API: {self._provider_label()}")
+            self.dictation_page.set_recording_phase("transcribing", "Ses API'ye gönderiliyor…")
+            return
+        if stage in ("cleaning", "correcting", "api_cleaning"):
+            if self.state not in ("transcribing", "correcting"):
+                return
             self.state = "correcting"
-            self.overlay.show_processing("Temizleniyor…", "Dolgu sözcükleri, noktalama ve yazım düzenleniyor")
+            if stage == "api_cleaning":
+                self.overlay.show_processing("Temizleniyor…", f"API: {self._provider_label()} ile metin düzenleniyor")
+            else:
+                self.overlay.show_processing("Temizleniyor…", "Dolgu sözcükleri, noktalama ve yazım düzenleniyor")
             self.dictation_page.set_recording_phase("correcting")
 
     def _on_transcript_ready(self, result: Any, worker: FunctionWorker) -> None:
@@ -642,6 +859,7 @@ class MainWindow(QMainWindow):
         text = str(result.get("text", ""))
         corrected = bool(result.get("corrected", False))
         method = str(result.get("method", "rules" if corrected else "off"))
+        source = str(result.get("source", "local"))
         if not text.strip():
             self._reset_to_idle_ui()
             self.overlay.show_toast(
@@ -659,6 +877,8 @@ class MainWindow(QMainWindow):
         preview = _truncate(text, 90)
         if method == "fallback" and self.cfg.cleanup_enabled:
             preview = "Temizleme atlandı; hızlı kurallar uygulandı. " + _truncate(text, 68)
+        elif source == "api":
+            preview = "API ile yazıya döküldü. " + _truncate(text, 68)
         if outcome == "pasted":
             self.overlay.show_toast("Yapıştırıldı ✓", preview, "success", 1200)
         elif outcome == "inserted":
@@ -713,7 +933,7 @@ class MainWindow(QMainWindow):
 
     def _on_engine_ready(self, info: dict[str, Any]) -> None:
         self._update_engine_status()
-        self.dictation_page.set_engine_state("ready", str(info.get("device", "")))
+        self._sync_dictation_state()
         log.info("Konuşma motoru hazır: %s", info.get("device"))
         # Konuşma modeli hazır olunca yerel temizleme modelini arka planda yükle
         if self.cleaner is not None and self.cfg.cleanup_enabled and self.cleaner.state in ("idle", "error"):
@@ -722,9 +942,13 @@ class MainWindow(QMainWindow):
 
     def _on_engine_failed(self, message: str) -> None:
         self._update_engine_status()
-        self.dictation_page.set_engine_state("error", message)
+        self._sync_dictation_state()
+        self._update_cleaner_status()
         log.error("Konuşma motoru yüklenemedi: %s", message)
-        self._toast("Konuşma modeli yüklenemedi", _truncate(message, 150), "error", 3600)
+        if self._backend_available():
+            self._toast("Yerel model yüklenemedi", "Otomatik yedekleme açık; dikte API ile yapılacak.", "info", 2600)
+        else:
+            self._toast("Konuşma modeli yüklenemedi", _truncate(message, 150), "error", 3600)
 
     # ================================================================== geçmiş / ayarlar
     def _on_delete_history(self, entry_id: str) -> None:
@@ -756,14 +980,24 @@ class MainWindow(QMainWindow):
             return
         old = self.cfg
         self.cfg = draft
+        self._api_key_cache.clear()
         try:
             if old.start_with_windows != draft.start_with_windows:
                 paste.set_autostart(bool(draft.start_with_windows))
         except Exception as exc:
             log.warning("Otomatik başlatma güncellenemedi: %s", exc)
+        # "Yalnızca API" modunda yerel model belleğe yüklenmez; yerel/otomatik moda geçilince yüklenir.
+        if draft.dictation_mode != "api" and self.engine.state == "idle":
+            try:
+                self.engine.start_loading()
+            except Exception as exc:
+                log.warning("Yerel model yüklenemedi: %s", exc)
         if self.cleaner is not None and draft.cleanup_enabled and self.cleaner.state in ("idle", "error"):
             self.cleaner.start_loading()
+        self._refresh_mode_labels()
+        self._update_engine_status()
         self._update_cleaner_status()
+        self._sync_dictation_state()
         self.dictation_page.refresh_config(draft)
         self.settings_page.mark_saved(draft)
         self._update_tray_texts()

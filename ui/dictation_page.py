@@ -57,11 +57,17 @@ def _correction_labels(method: str) -> tuple[str, str, str]:
             "badge",
             "Yerel yapay zekâ ile temizlendi: dolgu sözcükleri çıkarıldı; noktalama, yazım ve özel adlar düzeltildi.",
         )
+    if method == "api_llm":
+        return (
+            "API ile temizlendi",
+            "badge-ai",
+            "Metin, seçilen API sağlayıcısının sohbet modeliyle temizlendi: dolgu sözcükleri çıkarıldı; noktalama ve yazım düzeltildi.",
+        )
     if method == "fallback":
         return (
             "Kurallarla düzeltildi",
             "badge-warn",
-            "Yerel temizleme bu sırada tamamlanamadı; hızlı yazım kuralları uygulandı. Metin kaybolmadı.",
+            "Temizleme bu sırada tamamlanamadı; hızlı yazım kuralları uygulandı. Metin kaybolmadı.",
         )
     return ("Düzeltildi", "badge", "Hızlı yazım ve noktalama kuralları uygulandı.")
 
@@ -78,6 +84,7 @@ class DictationPage(QWidget):
         self._engine_state = "idle"
         self._engine_detail = ""
         self._phase = "idle"
+        self._phase_detail = ""
         self._history: list[dict[str, Any]] = []
 
         root = QVBoxLayout(self)
@@ -289,8 +296,9 @@ class DictationPage(QWidget):
         self._engine_detail = detail
         self._update_phase_labels()
 
-    def set_recording_phase(self, phase: str) -> None:
+    def set_recording_phase(self, phase: str, detail: str = "") -> None:
         self._phase = phase
+        self._phase_detail = detail or ""
         self._update_phase_labels()
 
     def set_level(self, level: float) -> None:
@@ -312,7 +320,7 @@ class DictationPage(QWidget):
                 self.hint_label.setText("Dolgu sözcükleri, noktalama ve yazım düzenleniyor.")
             else:
                 self.status_label.setText("Yazıya dökülüyor…")
-                self.hint_label.setText("Yerel Whisper modeli çalışıyor.")
+                self.hint_label.setText(self._phase_detail or "Yerel Whisper modeli çalışıyor.")
             return
         if self._engine_state == "ready":
             self.orb.setEnabled(True)
@@ -327,8 +335,12 @@ class DictationPage(QWidget):
         elif self._engine_state == "error":
             self.orb.setEnabled(False)
             self.orb.set_state("loading")
-            self.status_label.setText("Model yüklenemedi")
-            self.hint_label.setText("Ayrıntı için uygulamayı yeniden başlatın veya günlük dosyasına bakın.")
+            if self._engine_detail == "API yapılandırılmamış":
+                self.status_label.setText("API yapılandırılmamış")
+                self.hint_label.setText("Ayarlar → API bölümünden bir sağlayıcı ve API anahtarı girin.")
+            else:
+                self.status_label.setText("Model yüklenemedi")
+                self.hint_label.setText(self._engine_detail or "Ayrıntı için uygulamayı yeniden başlatın veya günlük dosyasına bakın.")
         else:
             self.orb.setEnabled(False)
             self.orb.set_state("loading")

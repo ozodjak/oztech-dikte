@@ -258,11 +258,18 @@ def main() -> int:
     from ui.main_window import MainWindow
     from ui.overlay import OverlayWindow
 
+    from core.cleaner import local_cleaner_available
     from core.model_manager import CLEANER_PACK, WHISPER_PACK
     from core.paths import models_dir
 
+    config_store = ConfigStore()
+    cfg = config_store.load()
+    mdir = models_dir()
+    whisper_installed = WHISPER_PACK.is_installed(mdir)
+
     # İlk kurulum: modeller setup'a gömülü değildir; eksikse internetten indirilir.
-    if not WHISPER_PACK.is_installed(models_dir()):
+    # Kullanıcı "Sadece API ile başla" derse yerel model indirilmez (ayar kaydedilir).
+    if not whisper_installed and (not cfg.local_setup_skipped or cfg.dictation_mode == "local"):
         from PySide6.QtWidgets import QDialog
         from ui.setup_dialog import ModelSetupDialog
 
@@ -270,17 +277,28 @@ def main() -> int:
         if dlg.exec() != QDialog.DialogCode.Accepted:
             log.info("İlk kurulum kullanıcı tarafından iptal edildi.")
             _hard_exit(0)
-    if not WHISPER_PACK.is_installed(models_dir()):
-        log.error("Whisper modeli bulunamadı; uygulama başlatılamıyor.")
-        _hard_exit(1)
+        if dlg.api_only:
+            cfg.dictation_mode = "api"
+            cfg.local_setup_skipped = True
+            try:
+                config_store.save(cfg)
+            except Exception as exc:
+                log.warning("API modu ayarı kaydedilemedi: %s", exc)
+        whisper_installed = WHISPER_PACK.is_installed(mdir)
+    if not whisper_installed:
+        log.info("Yerel Whisper modeli yok; API modu/yedekleme ile devam ediliyor (mod=%s).", cfg.dictation_mode)
+        if not cfg.local_setup_skipped:
+            cfg.local_setup_skipped = True
 
-    config_store = ConfigStore()
-    cfg = config_store.load()
-    if not CLEANER_PACK.is_installed(models_dir()):
-        cfg.cleanup_enabled = False   # yerel temizleme modeli yoksa hızlı kurallar kullanılır
+    cleaner_installed = local_cleaner_available() and CLEANER_PACK.is_installed(mdir)
     history_store = HistoryStore()
     engine = WhisperEngine()
-    cleaner = CleanerEngine()
+    if not whisper_installed:
+        engine.mark_unavailable(
+            "Yerel konuşma modeli indirilmemiş. Ayarlar → API bölümünden sağlayıcı ve anahtar girin veya uygulamayı yeniden başlatıp modeli indirin."
+        )
+    # Yerel temizleme yalnızca model indirilmiş ve torch/transformers bu derlemede varsa oluşturulur.
+    cleaner = CleanerEngine() if cleaner_installed else None
     recorder = AudioRecorder()
     overlay = OverlayWindow()
     hotkeys = HotkeyManager(app)
@@ -299,8 +317,10 @@ def main() -> int:
 
     app.aboutToQuit.connect(on_about_to_quit)
 
-    # Konuşma modelini arka planda yükle (arayüz açılır açılmaz hazır olsun)
-    QTimer.singleShot(60, engine.start_loading)
+    # Konuşma modelini arka planda yükle (arayüz açılır açılmaz hazır olsun).
+    # "Yalnızca API" modu seçiliyse gereksiz RAM kullanmamak için yerel model yüklenmez.
+    if whisper_installed and cfg.dictation_mode != "api":
+        QTimer.singleShot(60, engine.start_loading)
 
     code = app.exec()
     log.info("Dikte kapatıldı (kod=%s)", code)

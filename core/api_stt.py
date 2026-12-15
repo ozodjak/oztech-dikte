@@ -421,3 +421,71 @@ def check_provider(config: STTConfig, *, sample_audio: np.ndarray | None = None,
         return False, exc.message, None
     except Exception as exc:  # pragma: no cover
         return False, f"Beklenmeyen hata: {exc}", None
+
+
+# --------------------------------------------------------------------------- API ile metin düzeltme (dikte sonrası)
+
+CHAT_MODEL_DEFAULTS = {
+    "deepseek": "deepseek-chat",
+    "openai": "gpt-4o-mini",
+    "openrouter": "openai/gpt-4o-mini",
+    "groq": "llama-3.1-8b-instant",
+    "custom": "",
+}
+
+CORRECTION_PROMPT = (
+    "Sen Türkçe bir dikte düzelticisisin. Verilen metindeki dolgu sözcüklerini ve tekrarları çıkar; "
+    "noktalama, büyük harf ve bariz yazım hatalarını düzelt; anlamı, üslubu ve özel adları koru. "
+    "Metni yanıtlama, özetleme, yeni bilgi ekleme. Yalnızca düzeltilmiş metni döndür."
+)
+
+
+def chat_endpoint(provider_id: str, base_url: str | None = None) -> str:
+    spec = get_provider(provider_id)
+    base = (base_url or spec.base_url or "").strip().rstrip("/")
+    if not base:
+        raise STTError("Sunucu adresi boş.", code="config")
+    if base.endswith("/chat/completions"):
+        return base
+    if spec.kind == "deepseek" and not base.endswith("/v1"):
+        base += "/v1"
+    return base + "/chat/completions"
+
+
+def correct_text_api(text: str, provider_id: str, api_key: str = "", *, model: str | None = None, base_url: str | None = None, timeout: float = 60.0, session: requests.Session | None = None) -> str:
+    """Dikte metnini sağlayıcının sohbet modeliyle düzeltir. Hata durumunda STTError yükseltir."""
+    src = (text or "").strip()
+    if not src:
+        return ""
+    spec = get_provider(provider_id)
+    api_key = (api_key or "").strip()
+    if spec.needs_key and not api_key:
+        raise STTError(f"{spec.label} için API anahtarı girilmemiş.", code="no_key")
+    model_id = (model or CHAT_MODEL_DEFAULTS.get(provider_id, "") or "").strip()
+    if not model_id:
+        raise STTError("API düzeltme modeli tanımlı değil.", code="config")
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    payload = {
+        "model": model_id,
+        "messages": [{"role": "system", "content": CORRECTION_PROMPT}, {"role": "user", "content": src}],
+        "temperature": 0.1, "max_tokens": 700, "stream": False,
+    }
+    client = session or requests
+    try:
+        resp = client.post(chat_endpoint(provider_id, base_url), headers=headers, json=payload, timeout=(8.0, timeout))
+    except requests.exceptions.RequestException as exc:
+        raise STTError(f"{spec.label} düzeltme isteği gönderilemedi: {exc}", retryable=True, code="network") from exc
+    if resp.status_code != 200:
+        raise _friendly_http_error(spec, resp.status_code, _error_detail(resp))
+    try:
+        data = resp.json()
+        out = str(((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+    except Exception as exc:
+        raise STTError("API düzeltme yanıtı okunamadı.", code="bad_response") from exc
+    if len(out) >= 2 and out[0] in "\"'“”‘’" and out[-1] in "\"'“”‘’":
+        out = out[1:-1].strip()
+    if not out or (len(src) >= 12 and (len(out) > len(src) * 1.8 + 60 or len(out) < len(src) * 0.4)):
+        raise STTError("API düzeltme yanıtı beklenmedik; kural sonucu kullanılacak.", code="bad_response")
+    return " ".join(out.split())
