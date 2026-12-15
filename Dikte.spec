@@ -6,10 +6,19 @@ Bu ilk test derlemesinde yerel dikte (Whisper, CPU) + hızlı yazım kuralları 
 """
 import os
 
-from PyInstaller.utils.hooks import collect_data_files
+from PyInstaller.utils.hooks import collect_data_files, copy_metadata
+
+WITH_CLEANER = os.environ.get("DIKTE_WITH_CLEANER", "") == "1"
 
 datas = [("assets", "assets")]
 datas += collect_data_files("faster_whisper", excludes=["**/__pycache__/**", "**/*.pyc"])
+if WITH_CLEANER:
+    # Apple Silicon: yerel Qwen3 4B temizleme modeli (ilk açılışta isteğe bağlı indirilir)
+    for _dist in ("torch", "transformers", "tokenizers", "safetensors", "accelerate", "huggingface-hub", "numpy", "jinja2", "kernels"):
+        try:
+            datas += copy_metadata(_dist)
+        except Exception:
+            pass
 
 hiddenimports = [
     "faster_whisper",
@@ -30,11 +39,26 @@ hiddenimports = [
     "objc",
 ]
 
-excludes = [
-    "torch", "transformers", "accelerate", "safetensors", "tkinter", "matplotlib", "pandas",
-    "scipy", "IPython", "notebook", "pytest", "PyQt5", "PyQt6", "cv2", "pygame", "playwright",
-    "win32com", "win32api", "win32con", "win32gui", "win32ui",
-]
+if WITH_CLEANER:
+    hiddenimports += [
+        "torch", "transformers", "accelerate", "safetensors", "jinja2", "markupsafe", "kernels",
+        "transformers.models.qwen3.modeling_qwen3",
+        "transformers.models.qwen3.configuration_qwen3",
+        "transformers.models.qwen2.tokenization_qwen2",
+        "transformers.models.qwen2.configuration_qwen2",
+        "transformers.models.qwen2.modeling_qwen2",
+    ]
+    excludes = [
+        "tkinter", "matplotlib", "pandas", "scipy", "IPython", "notebook", "pytest", "PyQt5", "PyQt6",
+        "cv2", "pygame", "playwright", "torchvision", "torchaudio", "torchao", "win32com", "win32api",
+        "win32con", "win32gui", "win32ui",
+    ]
+else:
+    excludes = [
+        "torch", "transformers", "accelerate", "safetensors", "tkinter", "matplotlib", "pandas",
+        "scipy", "IPython", "notebook", "pytest", "PyQt5", "PyQt6", "cv2", "pygame", "playwright",
+        "win32com", "win32api", "win32con", "win32gui", "win32ui",
+    ]
 
 a = Analysis(
     ["app.py"],

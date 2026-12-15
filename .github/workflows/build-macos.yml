@@ -40,9 +40,12 @@ jobs:
           # faster-whisper 1.2.x, av 19 ile uyumsuz olabiliyor -> av<19
           if [ "${{ matrix.arch }}" = "x64" ]; then
             # onnxruntime 1.24+ Intel macOS wheel'i yayınlamıyor; Intel için 1.23.2 sabitlendi.
+            # PyTorch'un güncel Intel macOS wheel'i yok: Intel'de yerel temizleme yerine hızlı kurallar/API kullanılır.
             python -m pip install "onnxruntime==1.23.2" "av>=11,<19" faster-whisper
           else
             python -m pip install "av>=11,<19" faster-whisper
+            # Apple Silicon: yerel Qwen3 4B temizleme (MPS/float16) için
+            python -m pip install torch transformers accelerate safetensors jinja2
           fi
           python -m pip install PySide6 sounddevice numpy requests pynput pyobjc-framework-Cocoa pyinstaller
           python -c "import sys, platform, onnxruntime, ctranslate2, PySide6; print(sys.version); print(platform.machine()); print('onnxruntime', onnxruntime.__version__, 'ctranslate2', ctranslate2.__version__, 'PySide6', PySide6.__version__)"
@@ -66,6 +69,8 @@ jobs:
 
       - name: Build .app with PyInstaller
         shell: bash
+        env:
+          DIKTE_WITH_CLEANER: ${{ matrix.arch == 'arm64' && '1' || '0' }}
         run: |
           set -euo pipefail
           python -m PyInstaller --noconfirm --clean Dikte.spec

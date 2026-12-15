@@ -10,10 +10,11 @@ bu projeden etkilenmez.
 - Küresel kısayol (varsayılan `Ctrl+Alt+Space`) ve otomatik yapıştırma (Cmd+V) — macOS'ta
   **Sistem Ayarları → Gizlilik ve Güvenlik → Erişilebilirlik** izni gerekir.
 - Hızlı Türkçe yazım kuralları (kural motoru).
+- **Apple Silicon (M2+)**: isteğe bağlı yerel Qwen3 4B temizleme modeli (ilk açılışta ~8 GB indirilir, MPS/float16; 16 GB+ bellek önerilir). Intel sürümünde PyTorch wheel'i olmadığı için yerel temizleme yoktur; hızlı kurallar/API kullanılır.
 - Dikte geçmişi, ayarlar, sistem tepsisi (menü çubuğu), tek kopya çalışma.
 - Setup içinde model yoktur; modeller ilk açılışta indirilir (kurulum paketi küçük kalır).
 - API dikte katmanı (DeepSeek, Groq, OpenAI, OpenRouter + OAuth PKCE) çekirdekte hazır ve
-  test edilmiştir; arayüz entegrasyonu ve yerel Qwen3 temizleme sonraki adımdadır.
+  test edilmiştir; arayüz entegrasyonu ve düzeltme modu sonraki adımdadır.
 
 ## GitHub Actions ile derleme
 
