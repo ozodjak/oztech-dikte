@@ -1,0 +1,96 @@
+name: Build macOS (Intel + Apple Silicon)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: macOS ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15          # Apple Silicon (arm64)
+            arch: arm64
+            python: "3.12"
+          - runner: macos-15-intel    # Intel (x86_64)
+            arch: x64
+            python: "3.11"
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          # faster-whisper 1.2.x, av 19 ile uyumsuz olabiliyor -> av<19
+          if [ "${{ matrix.arch }}" = "x64" ]; then
+            # onnxruntime 1.24+ Intel macOS wheel'i yayınlamıyor; Intel için 1.23.2 sabitlendi.
+            python -m pip install "onnxruntime==1.23.2" "av>=11,<19" faster-whisper
+          else
+            python -m pip install "av>=11,<19" faster-whisper
+          fi
+          python -m pip install PySide6 sounddevice numpy requests pynput pyobjc-framework-Cocoa pyinstaller
+          python -c "import sys, platform, onnxruntime, ctranslate2, PySide6; print(sys.version); print(platform.machine()); print('onnxruntime', onnxruntime.__version__, 'ctranslate2', ctranslate2.__version__, 'PySide6', PySide6.__version__)"
+
+      - name: Unit tests
+        shell: bash
+        run: python -m unittest discover -s tests -p 'test_*.py' -v
+
+      - name: Generate macOS icon (.icns)
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf build/icon.iconset
+          mkdir -p build/icon.iconset
+          for s in 16 32 128 256 512; do
+            sips -z $s $s assets/icon.png --out "build/icon.iconset/icon_${s}x${s}.png" >/dev/null
+            sips -z $((s*2)) $((s*2)) assets/icon.png --out "build/icon.iconset/icon_${s}x${s}@2x.png" >/dev/null
+          done
+          iconutil -c icns build/icon.iconset -o assets/icon.icns
+          ls -la assets/icon.icns
+
+      - name: Build .app with PyInstaller
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m PyInstaller --noconfirm --clean Dikte.spec
+          test -d dist/Dikte.app
+          file dist/Dikte.app/Contents/MacOS/Dikte || true
+          du -sh dist/Dikte.app
+
+      - name: Ad-hoc sign and package (zip + dmg)
+        shell: bash
+        run: |
+          set -euo pipefail
+          codesign --force --deep --sign - dist/Dikte.app
+          codesign --verify --deep --strict dist/Dikte.app || true
+          cd dist
+          zip -qry "Dikte-macOS-${{ matrix.arch }}.zip" Dikte.app
+          hdiutil create -volname "Dikte" -srcfolder Dikte.app -ov -format UDZO "Dikte-macOS-${{ matrix.arch }}.dmg"
+          ls -lh "Dikte-macOS-${{ matrix.arch }}.zip" "Dikte-macOS-${{ matrix.arch }}.dmg"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Dikte-macOS-${{ matrix.arch }}
+          path: |
+            dist/Dikte-macOS-${{ matrix.arch }}.dmg
+            dist/Dikte-macOS-${{ matrix.arch }}.zip
+          if-no-files-found: error
+          retention-days: 30

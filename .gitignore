@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+build/
+dist/
+*.egg-info/
+.venv/
+venv/
+tests/_artifacts/
+gh_login.log
+assets/icon.icns
+.DS_Store
