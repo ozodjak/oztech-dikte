@@ -163,6 +163,23 @@ class ApiCorrectionTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, "bad_response")
 
 
+class MacHotkeyParsingTests(unittest.TestCase):
+    def test_mac_hotkey_defaults(self):
+        from core.hotkeys import _MAC_MOD_FLAGS, _mac_hotkey
+
+        # Ctrl+Alt+Space -> control|option bayrakları, space = 49
+        mods, code = _mac_hotkey("Ctrl+Alt+Space")
+        self.assertEqual(mods, _MAC_MOD_FLAGS["ctrl"] | _MAC_MOD_FLAGS["alt"])
+        self.assertEqual(code, 49)
+        self.assertEqual(_mac_hotkey("Ctrl+Space"), (_MAC_MOD_FLAGS["ctrl"], 49))
+        self.assertEqual(_mac_hotkey("Ctrl+Alt+D"), (_MAC_MOD_FLAGS["ctrl"] | _MAC_MOD_FLAGS["alt"], 2))
+        self.assertEqual(_mac_hotkey("Ctrl+Shift+D"), (_MAC_MOD_FLAGS["ctrl"] | _MAC_MOD_FLAGS["shift"], 2))
+        self.assertEqual(_mac_hotkey("Alt+D"), (_MAC_MOD_FLAGS["alt"], 2))
+        self.assertIsNone(_mac_hotkey("Ctrl"))
+        self.assertIsNone(_mac_hotkey("Ctrl+Ü"))
+        self.assertIsNone(_mac_hotkey(""))
+
+
 class ConfigNewFieldsTests(unittest.TestCase):
     def test_api_fields_roundtrip(self):
         cfg = _cfg(

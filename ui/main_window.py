@@ -558,10 +558,16 @@ class MainWindow(QMainWindow):
         if not self._hotkey_problem:
             return
         title = "Kısayol kaydedilemedi"
-        sub = (
-            f"{self._hotkey_problem} başka bir uygulamayla çakışıyor olabilir. "
-            "Ayarlar'dan farklı bir kombinasyon seçin; dilerseniz ekrandaki mikrofon düğmesini de kullanabilirsiniz."
-        )
+        if sys.platform == "darwin":
+            sub = (
+                f"{self._hotkey_problem} için Erişilebilirlik izni gerekli. Sistem Ayarları → Gizlilik ve Güvenlik → "
+                "Erişilebilirlik bölümünde Dikte'yi açın; dilerseniz ekrandaki mikrofon düğmesini de kullanabilirsiniz."
+            )
+        else:
+            sub = (
+                f"{self._hotkey_problem} başka bir uygulamayla çakışıyor olabilir. "
+                "Ayarlar'dan farklı bir kombinasyon seçin; dilerseniz ekrandaki mikrofon düğmesini de kullanabilirsiniz."
+            )
         if self.isVisible():
             self.overlay.show_toast(title, sub, "info", 3600)
         elif self.tray is not None:

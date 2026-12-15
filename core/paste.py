@@ -88,12 +88,23 @@ def _send(*inputs: INPUT) -> None:
 def send_ctrl_v() -> None:
     """Etkin uygulamaya yapıştırır: Windows/Linux'ta Ctrl+V, macOS'ta Cmd+V."""
     if sys.platform == "darwin":
+        # pynput Controller'ı macOS'ta TSM/klavye düzeni çağrıları yapıyor; bunun yerine
+        # doğrudan Quartz CGEvent ile Cmd+V gönderilir (Erişilebilirlik izni gerekir).
         try:
-            from pynput.keyboard import Controller, Key
-            kb = Controller()
-            with kb.pressed(Key.cmd):
-                kb.press("v")
-                kb.release("v")
+            from Quartz import (
+                CGEventCreateKeyboardEvent,
+                CGEventPost,
+                CGEventSetFlags,
+                kCGEventFlagMaskCommand,
+                kCGHIDEventTap,
+            )
+
+            vk_v = 0x09
+            for is_down in (True, False):
+                ev = CGEventCreateKeyboardEvent(None, vk_v, is_down)
+                CGEventSetFlags(ev, kCGEventFlagMaskCommand)
+                CGEventPost(kCGHIDEventTap, ev)
+                time.sleep(0.02)
         except Exception as exc:
             log.warning("Cmd+V gönderilemedi (Erişilebilirlik izni gerekli olabilir): %s", exc)
         return

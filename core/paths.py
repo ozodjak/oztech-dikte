@@ -1,4 +1,4 @@
-"""Platformdan bağımsız uygulama yolları (Windows, macOS, Linux).
+﻿"""Platformdan bağımsız uygulama yolları (Windows, macOS, Linux).
 
 Veriler kullanıcının uygulama veri klasöründe tutulur; modeller ilk çalıştırmada
 internetten bu klasöre indirilir (setup içinde model taşınmaz).
@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "Dikte"
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.1.1"
 APP_TAGLINE = "Konuş, yazıya döksün — her yerde."
 
 FROZEN = bool(getattr(sys, "frozen", False))
@@ -75,3 +75,4 @@ def models_dir() -> Path:
 MODELS_DIR = models_dir()
 MODEL_DIR = MODELS_DIR / "whisper-large-v3-turbo"
 CLEANER_MODEL_DIR = MODELS_DIR / "Qwen3-4B-Instruct-2507"
+

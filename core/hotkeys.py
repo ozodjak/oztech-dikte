@@ -196,9 +196,176 @@ def _pynput_hotkey(spec: str) -> str | None:
     return "+".join(out)
 
 
-if sys.platform != "win32":
+# =========================================================================== macOS (AppKit NSEvent)
+# macOS 26 (Tahoe) üzerinde pynput'un klavye dinleyicisi kendi arka plan iş parçacığında
+# HIToolbox/TSM (TSMGetInputSourceProperty) çağırdığı için uygulama SIGTRAP ile çöküyordu
+# ("dispatch_assert_queue_fail"). Bu yüzden macOS'ta kısayollar pynput yerine ana iş
+# parçacığındaki AppKit küresel/yerel NSEvent izleyicileriyle dinlenir.
+
+# ANSI sanal tuş kodları (Carbon/Quartz kVK_*)
+_MAC_KEYCODES: dict[str, int] = {
+    "A": 0, "S": 1, "D": 2, "F": 3, "H": 4, "G": 5, "Z": 6, "X": 7, "C": 8, "V": 9,
+    "B": 11, "Q": 12, "W": 13, "E": 14, "R": 15, "Y": 16, "T": 17, "1": 18, "2": 19,
+    "3": 20, "4": 21, "6": 22, "5": 23, "9": 25, "7": 26, "8": 28, "0": 29, "O": 31,
+    "U": 32, "I": 34, "P": 35, "L": 37, "J": 38, "K": 40, "N": 45, "M": 46,
+    "SPACE": 49, "TAB": 48, "ESC": 53, "ESCAPE": 53, "ENTER": 36, "RETURN": 36, "DELETE": 51,
+    "F1": 122, "F2": 120, "F3": 99, "F4": 118, "F5": 96, "F6": 97, "F7": 98, "F8": 100,
+    "F9": 101, "F10": 109, "F11": 103, "F12": 111,
+}
+_MAC_MOD_FLAGS: dict[str, int] = {
+    "ctrl": 1 << 18, "control": 1 << 18,
+    "alt": 1 << 19, "option": 1 << 19,
+    "shift": 1 << 17,
+    "cmd": 1 << 20, "command": 1 << 20, "win": 1 << 20, "windows": 1 << 20,
+}
+_MAC_MOD_MASK = (1 << 18) | (1 << 19) | (1 << 17) | (1 << 20)
+_NSEVENT_KEYDOWN_MASK = 1 << 10
+
+
+def _mac_hotkey(spec: str) -> tuple[int, int] | None:
+    """'Ctrl+Alt+Space' → (NSEvent modifier bayrakları, sanal tuş kodu)."""
+    parts = [x.strip() for x in (spec or "").split("+") if x.strip()]
+    if not parts:
+        return None
+    mods = 0
+    keycode: int | None = None
+    for part in parts:
+        low = part.lower()
+        if low in _MAC_MOD_FLAGS:
+            mods |= _MAC_MOD_FLAGS[low]
+        else:
+            code = _MAC_KEYCODES.get(part.upper())
+            if code is None:
+                return None
+            keycode = code
+    if keycode is None:
+        return None
+    return mods, keycode
+
+
+def _mac_accessibility_trusted() -> bool:
+    try:
+        from ApplicationServices import AXIsProcessTrusted
+
+        return bool(AXIsProcessTrusted())
+    except Exception:
+        return True
+
+
+if sys.platform == "darwin":
     class HotkeyManager(QObject):  # type: ignore[no-redef]
-        """Windows dışı küresel kısayol yöneticisi (pynput; macOS/Linux X11)."""
+        """macOS küresel kısayol yöneticisi (AppKit NSEvent izleyicileri, ana iş parçacığı)."""
+
+        activated = Signal(str)
+
+        def __init__(self, app=None, parent: QObject | None = None) -> None:
+            super().__init__(parent)
+            self._app = app
+            self._specs: dict[str, tuple[int, int]] = {}
+            self._by_combo: dict[tuple[int, int], str] = {}
+            self._global_monitor = None
+            self._local_monitor = None
+            self._on_global = None
+            self._on_local = None
+
+        def _stop_monitors(self) -> None:
+            try:
+                if self._global_monitor is not None or self._local_monitor is not None:
+                    from AppKit import NSEvent
+
+                    for mon in (self._global_monitor, self._local_monitor):
+                        if mon is not None:
+                            try:
+                                NSEvent.removeMonitor_(mon)
+                            except Exception:
+                                pass
+            except Exception:
+                pass
+            self._global_monitor = None
+            self._local_monitor = None
+            self._on_global = None
+            self._on_local = None
+
+        def _match(self, event) -> str | None:
+            try:
+                if event.isARepeat():
+                    return None
+                flags = int(event.modifierFlags()) & _MAC_MOD_MASK
+                code = int(event.keyCode())
+                return self._by_combo.get((flags, code))
+            except Exception:
+                return None
+
+        def _start_monitors(self) -> bool:
+            self._stop_monitors()
+            if not self._specs:
+                return True
+            try:
+                from AppKit import NSEvent
+            except Exception as exc:
+                log.warning("AppKit kullanılamıyor; küresel kısayol kurulamadı: %s", exc)
+                return False
+            self._by_combo = {combo: name for name, combo in self._specs.items()}
+
+            def on_global(event) -> None:
+                name = self._match(event)
+                if name:
+                    log.info("Kısayol tetiklendi (global): %s", name)
+                    self.activated.emit(name)
+
+            def on_local(event):
+                name = self._match(event)
+                if name:
+                    log.info("Kısayol tetiklendi (yerel): %s", name)
+                    self.activated.emit(name)
+                    return None  # kısayol tuşunu tüket (metin alanına boşluk yazılmasın)
+                return event
+
+            self._on_global = on_global
+            self._on_local = on_local
+            try:
+                self._global_monitor = NSEvent.addGlobalMonitorForEventsMatchingMask_handler_(_NSEVENT_KEYDOWN_MASK, on_global)
+                self._local_monitor = NSEvent.addLocalMonitorForEventsMatchingMask_handler_(_NSEVENT_KEYDOWN_MASK, on_local)
+                return True
+            except Exception as exc:
+                log.warning("macOS kısayol dinleyicisi başlatılamadı: %s", exc)
+                self._stop_monitors()
+                return False
+
+        def register(self, name: str, spec: str) -> bool:
+            parsed = _mac_hotkey(spec)
+            if parsed is None:
+                log.warning("Geçersiz kısayol: %s", spec)
+                return False
+            self._specs[name] = parsed
+            ok = self._start_monitors()
+            if not ok:
+                self._specs.pop(name, None)
+                return False
+            if not _mac_accessibility_trusted():
+                log.warning(
+                    "Erişilebilirlik izni yok: küresel kısayol (%s) çalışmayabilir. Sistem Ayarları → Gizlilik ve Güvenlik → Erişilebilirlik.",
+                    spec,
+                )
+                return False
+            log.info("Kısayol kaydedildi: %s = %s (macOS NSEvent)", name, spec)
+            return True
+
+        def unregister(self, name: str) -> None:
+            self._specs.pop(name, None)
+            self._start_monitors()
+
+        def unregister_all(self) -> None:
+            self._specs.clear()
+            self._stop_monitors()
+
+        def detach(self) -> None:
+            self.unregister_all()
+
+
+if sys.platform != "win32" and sys.platform != "darwin":
+    class HotkeyManager(QObject):  # type: ignore[no-redef]
+        """Linux (X11) küresel kısayol yöneticisi (pynput)."""
 
         activated = Signal(str)
 

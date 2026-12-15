@@ -1,4 +1,4 @@
-# -*- mode: python ; coding: utf-8 -*-
+﻿# -*- mode: python ; coding: utf-8 -*-
 """macOS .app paketi (GitHub Actions macOS runner'larında derlenir).
 
 Modeller pakete konmaz; ilk açılışta indirilir (core/model_manager.py).
@@ -117,12 +117,12 @@ app = BUNDLE(
     name="Dikte.app",
     icon="assets/icon.icns" if os.path.exists("assets/icon.icns") else None,
     bundle_identifier="com.oztech.dikte",
-    version="2.1.0",
+    version="2.1.1",
     info_plist={
         "CFBundleDisplayName": "Dikte",
         "CFBundleName": "Dikte",
-        "CFBundleShortVersionString": "2.1.0",
-        "CFBundleVersion": "2.1.0",
+        "CFBundleShortVersionString": "2.1.1",
+        "CFBundleVersion": "2.1.1",
         "NSMicrophoneUsageDescription": "Dikte, konuşmalarınızı yazıya dökmek için mikrofonu kullanır.",
         "NSAppleEventsUsageDescription": "Dikte, dikte ettiğiniz metni etkin uygulamaya yapıştırmak için Sistem Olayları'nı kullanır.",
         "NSHighResolutionCapable": True,
@@ -132,3 +132,4 @@ app = BUNDLE(
         "NSRequiresAquaSystemAppearance": False,
     },
 )
+

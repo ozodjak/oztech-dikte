@@ -1,7 +1,7 @@
-# Dikte — Çapraz Platform (macOS + Windows çekirdeği)
+﻿# Dikte — Çapraz Platform (macOS + Windows çekirdeği)
 
 Oztech Software tarafından geliştirilen sistem geneli Türkçe sesli dikte uygulamasının
-çapraz platform sürümü (v2.1.0). Windows'taki mevcut Dikte uygulaması ve setup'ı bu projeden etkilenmez.
+çapraz platform sürümü (v2.1.1). Windows'taki mevcut Dikte uygulaması ve setup'ı bu projeden etkilenmez.
 
 ## Bu sürümde ne var?
 
@@ -51,6 +51,14 @@ Derleme imzasız/notarize edilmemiştir; ilk açılışta macOS'a göre **Sağ t
 5. `Ctrl+Alt+Space` ile kaydı başlatın, konuşun, tekrar basın (veya susun); metin imlecin olduğu yere yapıştırılır.
 6. Güncellemede eski sürümün üzerine kurmak yeterli; indirilmiş modeller aynı klasörde kalır.
 
+## macOS 26 (Tahoe) notu
+
+macOS 26.2'de pynput'un klavye dinleyicisi kendi arka plan iş parçacığında HIToolbox/TSM çağırınca
+uygulama `SIGTRAP / dispatch_assert_queue_fail` ile çöküyordu. Bu nedenle macOS'ta küresel kısayollar
+pynput yerine ana iş parçacığındaki AppKit `NSEvent` izleyicileriyle, Cmd+V yapıştırma ise doğrudan
+Quartz `CGEvent` ile yapılır. Kısayol için **Erişilebilirlik** izni zorunludur; izin verildikten sonra
+uygulamayı yeniden başlatmak gerekebilir.
+
 ## Yerel testler
 
 ```bash
@@ -74,3 +82,4 @@ python -m unittest discover -s tests -p 'test_*.py' -v
 1. Düzeltme modu: seçili/yazılı metni yerel veya API ile düzeltme ekranı.
 2. Linux (AppImage/.deb) ve Windows hafif setup (modelleri ilk açılışta indiren).
 3. macOS imzalama/notarizasyon (Apple Developer hesabıyla) ve otomatik güncelleme.
+
